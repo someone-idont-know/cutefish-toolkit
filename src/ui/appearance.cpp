@@ -3,7 +3,9 @@
 
 #include "ui/appearance.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -39,6 +41,46 @@ static std::optional<Color> parseHexRgb(const std::string& hex)
         rgb = (rgb << 4) | nib;
     }
     return Color::rgb(rgb);
+}
+
+static Color adjustHsl(Color base, double targetLight, double maxSat, bool forceLight = false)
+{
+    const double r = base.r / 255.0;
+    const double g = base.g / 255.0;
+    const double b = base.b / 255.0;
+    const double maxC = std::max({r, g, b});
+    const double minC = std::min({r, g, b});
+    const double delta = maxC - minC;
+    double l = (maxC + minC) * 0.5;
+    double s = (delta < 1e-6) ? 0.0 : delta / (1.0 - std::fabs(2.0 * l - 1.0));
+    double h = 0.0;
+    if (delta >= 1e-6) {
+        if (maxC == r)
+            h = std::fmod((g - b) / delta, 6.0);
+        else if (maxC == g)
+            h = ((b - r) / delta) + 2.0;
+        else
+            h = ((r - g) / delta) + 4.0;
+        h *= 60.0;
+        if (h < 0.0)
+            h += 360.0;
+    }
+    s = std::min(s, maxSat);
+    l = forceLight ? targetLight : std::min(l, targetLight);
+    const double c = (1.0 - std::fabs(2.0 * l - 1.0)) * s;
+    const double x = c * (1.0 - std::fabs(std::fmod(h / 60.0, 2.0) - 1.0));
+    const double m = l - c * 0.5;
+    double nr = 0.0, ng = 0.0, nb = 0.0;
+    if (h < 60.0) { nr = c; ng = x; }
+    else if (h < 120.0) { nr = x; ng = c; }
+    else if (h < 180.0) { ng = c; nb = x; }
+    else if (h < 240.0) { ng = x; nb = c; }
+    else if (h < 300.0) { nr = x; nb = c; }
+    else { nr = c; nb = x; }
+    const uint32_t rb = uint32_t(std::lround(std::clamp(nr + m, 0.0, 1.0) * 255.0));
+    const uint32_t gb = uint32_t(std::lround(std::clamp(ng + m, 0.0, 1.0) * 255.0));
+    const uint32_t bb = uint32_t(std::lround(std::clamp(nb + m, 0.0, 1.0) * 255.0));
+    return Color::rgb((rb << 16) | (gb << 8) | bb);
 }
 
 static const Color kAccents[] = {
@@ -128,6 +170,7 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
     bool continuous = Theme::current().continuousCorners;
     bool coloredControls = Theme::current().coloredWindowControls;
     bool tintedIcons = Theme::current().tintedIcons;
+    bool autoAccent = false;
     std::string customAccent;
 
     if (sd_bus_message_enter_container(reply, 'a', "{sv}") < 0)
@@ -152,6 +195,8 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
                 coloredControls = value;
             else if (key == "tintedIcons")
                 tintedIcons = value;
+            else if (key == "autoAccentFromWallpaper")
+                autoAccent = value;
         } else if (type == "i") {
             int value = 0;
             sd_bus_message_read(reply, "i", &value);
@@ -183,12 +228,11 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
 
     Theme theme = dark ? Theme::dark() : Theme::light();
     const size_t colon = customAccent.find(':');
-    const std::string uiHex = (colon != std::string::npos) ? customAccent.substr(0, colon) : customAccent;
-    const std::string iconHex = (colon != std::string::npos) ? customAccent.substr(colon + 1) : std::string();
-    if (const auto custom = parseHexRgb(uiHex)) {
-        theme.highlight = *custom;
-        if (const auto customIcon = parseHexRgb(iconHex))
-            theme.iconTint = *customIcon;
+    const std::string rawHex = (colon != std::string::npos) ? customAccent.substr(colon + 1) : customAccent;
+    const double uiLightCap = dark ? 0.68 : 0.44;
+    if (const auto custom = parseHexRgb(rawHex)) {
+        theme.highlight = adjustHsl(*custom, uiLightCap, 0.48, autoAccent);
+        theme.iconTint = autoAccent ? adjustHsl(*custom, 0.84, 0.46, true) : *custom;
     } else if (accent >= 0 && accent < int(std::size(kAccents))) {
         theme.highlight = kAccents[accent];
     }
