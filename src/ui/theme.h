@@ -47,6 +47,7 @@ struct Theme
     bool coloredWindowControls = false;
     // Tint app and folder icons with the active accent colour.
     bool tintedIcons = false;
+    Color iconTint = Color{0, 0, 0, 0};
 
     // Points to logical pixels at the 96 dpi logical resolution.
     double fontSize() const { return fontPointSize * 4 / 3; }

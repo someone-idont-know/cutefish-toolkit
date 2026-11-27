@@ -518,8 +518,12 @@ static bool shouldTintIconPath(const std::string& path)
     return true;
 }
 
-static uint32_t brightIconTintArgb(uint32_t argb)
+static uint32_t effectiveIconTintArgb(const Theme& theme)
 {
+    if (theme.iconTint.a > 0)
+        return theme.iconTint.argb();
+
+    const uint32_t argb = theme.highlight.argb();
     const float r = float((argb >> 16) & 0xff) / 255.0f;
     const float g = float((argb >> 8) & 0xff) / 255.0f;
     const float b = float(argb & 0xff) / 255.0f;
@@ -529,8 +533,8 @@ static uint32_t brightIconTintArgb(uint32_t argb)
     const float delta = maxC - minC;
     float l = (maxC + minC) * 0.5f;
 
-    constexpr float kMinIconLightness = 0.72f;
-    if (delta < 1e-5f || l >= kMinIconLightness)
+    constexpr float kFullSliderLightness = 0.84f;
+    if (delta < 1e-5f || l >= kFullSliderLightness)
         return argb;
 
     const float s = delta / (1.0f - std::fabs(2.0f * l - 1.0f));
@@ -545,7 +549,7 @@ static uint32_t brightIconTintArgb(uint32_t argb)
     if (h < 0.0f)
         h += 360.0f;
 
-    l = kMinIconLightness;
+    l = kFullSliderLightness;
     const float c = (1.0f - std::fabs(2.0f * l - 1.0f)) * s;
     const float x = c * (1.0f - std::fabs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
     const float m = l - c * 0.5f;
@@ -568,13 +572,12 @@ static std::string themeTintSuffix(const Theme& theme)
     if (!theme.tintedIcons)
         return {};
     char buf[32];
-    snprintf(buf, sizeof(buf), "#tint%08x", brightIconTintArgb(theme.highlight.argb()));
+    snprintf(buf, sizeof(buf), "#tint%08x", effectiveIconTintArgb(theme));
     return buf;
 }
 
-static sk_sp<SkColorFilter> duotoneColorFilter(uint32_t rawArgb)
+static sk_sp<SkColorFilter> duotoneColorFilter(uint32_t argb)
 {
-    const uint32_t argb = brightIconTintArgb(rawArgb);
     static std::mutex mutex;
     static uint32_t cachedArgb = 0;
     static sk_sp<SkColorFilter> cachedFilter;
@@ -611,7 +614,7 @@ static sk_sp<SkImage> applyDuotoneTint(sk_sp<SkImage> image, const Theme& theme)
     if (!image || !theme.tintedIcons)
         return image;
 
-    sk_sp<SkColorFilter> filter = duotoneColorFilter(theme.highlight.argb());
+    sk_sp<SkColorFilter> filter = duotoneColorFilter(effectiveIconTintArgb(theme));
     if (!filter)
         return image;
 
