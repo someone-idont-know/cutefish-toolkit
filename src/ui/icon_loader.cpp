@@ -1474,25 +1474,25 @@ sk_sp<SkImage> IconLoader::renderSvgData(sk_sp<SkData> data, int width, int heig
 
 static bool isTintableIconPath(const std::string& path, int size)
 {
-    if (size < 16 || path.empty())
+    if (size < 14 || path.empty())
         return false;
     if (path.find("podctl") != std::string::npos || path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
         return false;
     // Never tint system tray, status, panel, action, emblem, device, or sidebar category icons
-    if (path.find("/status/") != std::string::npos
-        || path.find("/panel/") != std::string::npos
-        || path.find("/emblems/") != std::string::npos
-        || path.find("/actions/") != std::string::npos
-        || path.find("/devices/") != std::string::npos
-        || path.find("/categories/") != std::string::npos
+    if (path.find("status/") != std::string::npos
+        || path.find("panel/") != std::string::npos
+        || path.find("emblems/") != std::string::npos
+        || path.find("actions/") != std::string::npos
+        || path.find("devices/") != std::string::npos
+        || path.find("categories/") != std::string::npos
         || path.find("/cutefish-settings/") != std::string::npos
         || path.find("/cutefish-compositor/") != std::string::npos)
         return false;
     // Allowlist: applications, folders/places, mimetypes (file selector), pixmaps, Launchpad, and Trash
-    if (path.find("/apps/") != std::string::npos
-        || path.find("/places/") != std::string::npos
-        || path.find("/mimetypes/") != std::string::npos
-        || path.find("/pixmaps/") != std::string::npos
+    if (path.find("apps/") != std::string::npos
+        || path.find("places/") != std::string::npos
+        || path.find("mimetypes/") != std::string::npos
+        || path.find("pixmaps/") != std::string::npos
         || path.find("launchpad") != std::string::npos
         || path.find("user-trash") != std::string::npos)
         return true;
@@ -1654,35 +1654,35 @@ void IconLoader::preloadThemeIcons(const std::vector<std::string>& names, int si
     const int device = int(std::lround(size * scale));
     struct Pending
     {
-        std::string key;
+        std::string baseKey;
         std::string path;
         std::string plate;
         bool tintable = false;
         sk_sp<SkImage> image;
     };
-    const std::string suffix = tintCacheSuffix();
+    const std::string initialSuffix = tintCacheSuffix();
     auto pending = std::make_shared<std::vector<Pending>>();
     for (const std::string& name : names) {
         const std::string baseKey = "theme:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(size) + "x"
                 + std::to_string(device);
         if (name.starts_with('/')) {
             const bool tintable = isTintableIconPath(name, size);
-            const std::string key = baseKey + (tintable ? suffix : std::string());
-            if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
+            const std::string checkKey = baseKey + (tintable ? initialSuffix : std::string());
+            if (cached(checkKey) || std::any_of(pending->begin(), pending->end(), [&baseKey](const Pending& p) { return p.baseKey == baseKey; }))
                 continue;
-            pending->push_back({key, name, {}, tintable, nullptr});
+            pending->push_back({baseKey, name, {}, tintable, nullptr});
             continue;
         }
         Resolved resolved = resolve(name, size, scale);
         const bool tintable = isTintableIconPath(resolved.path, size);
-        const std::string key = baseKey + (tintable ? suffix : std::string());
-        if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
+        const std::string checkKey = baseKey + (tintable ? initialSuffix : std::string());
+        if (cached(checkKey) || std::any_of(pending->begin(), pending->end(), [&baseKey](const Pending& p) { return p.baseKey == baseKey; }))
             continue;
         // Text is drawn on this thread.
-        if (datedIcon(resolved, key, size, device))
+        if (datedIcon(resolved, checkKey, size, device))
             continue;
         if (!resolved.path.empty())
-            pending->push_back({key, std::move(resolved.path), std::move(resolved.plate), tintable, nullptr});
+            pending->push_back({baseKey, std::move(resolved.path), std::move(resolved.plate), tintable, nullptr});
     }
     if (pending->empty()) {
         if (done)
@@ -1702,11 +1702,13 @@ void IconLoader::preloadThemeIcons(const std::vector<std::string>& names, int si
                  [this, pending, remaining, finished] {
                      if (--*remaining > 0)
                          return;
+                     const std::string liveSuffix = tintCacheSuffix();
                      for (Pending& entry : *pending) {
-                         if (entry.image && !cached(entry.key)) {
-                             if (entry.tintable)
+                         const std::string finalKey = entry.baseKey + (entry.tintable ? liveSuffix : std::string());
+                         if (entry.image && !cached(finalKey)) {
+                             if (entry.tintable && !liveSuffix.empty())
                                  entry.image = applyAccentIconTint(std::move(entry.image));
-                             store(entry.key, std::move(entry.image));
+                             store(finalKey, std::move(entry.image));
                          }
                      }
                      if (*finished)
