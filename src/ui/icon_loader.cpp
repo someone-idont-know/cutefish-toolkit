@@ -1338,6 +1338,9 @@ static std::time_t wallClockSeconds()
     return now.tv_sec;
 }
 
+static bool isTintableIconPath(const std::string& path, int size);
+static sk_sp<SkImage> applyAccentIconTint(sk_sp<SkImage> image);
+
 sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string& key, int size, int pixels)
 {
     if (resolved.dated.empty())
@@ -1346,6 +1349,8 @@ sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string
     sk_sp<SkImage> image = renderDated(resolved.dated, pixels, size < kDatedAloneSize || pixels < kDatedAlonePixels, today);
     if (!image)
         return nullptr;
+    if (isTintableIconPath(resolved.path, size))
+        image = applyAccentIconTint(std::move(image));
     store(key, image);
     m_datedKeys.insert(key);
     watchDate();
@@ -1467,15 +1472,24 @@ static bool isTintableIconPath(const std::string& path, int size)
 {
     if (size < 24 || path.empty())
         return false;
+    if (path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
+        return false;
+    // Never tint system tray, status, panel, action, emblem, or device icons
     if (path.find("/status/") != std::string::npos
         || path.find("/panel/") != std::string::npos
         || path.find("/emblems/") != std::string::npos
         || path.find("/actions/") != std::string::npos
-        || path.find("/devices/") != std::string::npos)
+        || path.find("/devices/") != std::string::npos
+        || path.find("/categories/") != std::string::npos)
         return false;
-    if (path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
-        return false;
-    return true;
+    // Allowlist: applications, folders/places, pixmaps, Launchpad, and Trash
+    if (path.find("/apps/") != std::string::npos
+        || path.find("/places/") != std::string::npos
+        || path.find("/pixmaps/") != std::string::npos
+        || path.find("launchpad") != std::string::npos
+        || path.find("user-trash") != std::string::npos)
+        return true;
+    return false;
 }
 
 static std::string tintCacheSuffix();
