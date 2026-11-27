@@ -1339,12 +1339,17 @@ static std::time_t wallClockSeconds()
 }
 
 static bool isTintableIconPath(const std::string& path, int size);
+static std::string tintCacheSuffix();
 static sk_sp<SkImage> applyAccentIconTint(sk_sp<SkImage> image);
 
-sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string& key, int size, int pixels)
+sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string& rawKey, int size, int pixels)
 {
     if (resolved.dated.empty())
         return nullptr;
+    const std::string suffix = tintCacheSuffix();
+    const std::string key = (!suffix.empty() && rawKey.find("#tint") == std::string::npos) ? (rawKey + suffix) : rawKey;
+    if (sk_sp<SkImage> hit = cached(key))
+        return hit;
     const base::CalendarDate today = base::DateTime::fromSecondsSinceEpoch(wallClockSeconds()).date;
     sk_sp<SkImage> image = renderDated(resolved.dated, pixels, size < kDatedAloneSize || pixels < kDatedAlonePixels, today);
     if (!image)
@@ -1472,7 +1477,7 @@ static bool isTintableIconPath(const std::string& path, int size)
 {
     if (size < 24 || path.empty())
         return false;
-    if (path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
+    if (path.find("podctl") != std::string::npos || path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
         return false;
     // Never tint system tray, status, panel, action, emblem, or device icons
     if (path.find("/status/") != std::string::npos
