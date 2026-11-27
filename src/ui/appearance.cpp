@@ -182,10 +182,16 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
     sd_bus_message_exit_container(reply);
 
     Theme theme = dark ? Theme::dark() : Theme::light();
-    if (const auto custom = parseHexRgb(customAccent))
+    const size_t colon = customAccent.find(':');
+    const std::string uiHex = (colon != std::string::npos) ? customAccent.substr(0, colon) : customAccent;
+    const std::string iconHex = (colon != std::string::npos) ? customAccent.substr(colon + 1) : std::string();
+    if (const auto custom = parseHexRgb(uiHex)) {
         theme.highlight = *custom;
-    else if (accent >= 0 && accent < int(std::size(kAccents)))
+        if (const auto customIcon = parseHexRgb(iconHex))
+            theme.iconTint = *customIcon;
+    } else if (accent >= 0 && accent < int(std::size(kAccents))) {
         theme.highlight = kAccents[accent];
+    }
     theme.fontPointSize = pointSize;
     theme.fontFamily = family;
     theme.fixedFontFamily = fixedFamily;
