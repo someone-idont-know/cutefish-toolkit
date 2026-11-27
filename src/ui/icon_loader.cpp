@@ -1506,8 +1506,8 @@ sk_sp<SkImage> IconLoader::svg(const std::string& path, int width, int height, c
 {
     char suffix[64];
     snprintf(suffix, sizeof(suffix), "@%dx%d#%08x%s", width, height, tint ? tint->argb() : 0, tint ? "t" : "");
-    const bool isLaunchpadSvg = !tint && path.find("launchpad") != std::string::npos;
-    const std::string key = "svg:" + path + suffix + (isLaunchpadSvg ? tintCacheSuffix() : std::string());
+    const bool isTintableSvg = !tint && isTintableIconPath(path, std::max(width, height));
+    const std::string key = "svg:" + path + suffix + (isTintableSvg ? tintCacheSuffix() : std::string());
     if (sk_sp<SkImage> image = cached(key))
         return image;
     sk_sp<SkData> data = SkData::MakeFromFileName(path.c_str());
@@ -1515,7 +1515,7 @@ sk_sp<SkImage> IconLoader::svg(const std::string& path, int width, int height, c
         return nullptr;
     sk_sp<SkImage> image = renderSvg(loadSvg(std::move(data)), width, tint, height);
     if (image) {
-        if (isLaunchpadSvg)
+        if (isTintableSvg)
             image = applyAccentIconTint(std::move(image));
         store(key, image);
     }
