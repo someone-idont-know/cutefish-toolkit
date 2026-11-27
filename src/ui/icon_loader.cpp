@@ -518,17 +518,63 @@ static bool shouldTintIconPath(const std::string& path)
     return true;
 }
 
+static uint32_t brightIconTintArgb(uint32_t argb)
+{
+    const float r = float((argb >> 16) & 0xff) / 255.0f;
+    const float g = float((argb >> 8) & 0xff) / 255.0f;
+    const float b = float(argb & 0xff) / 255.0f;
+
+    const float maxC = std::max({r, g, b});
+    const float minC = std::min({r, g, b});
+    const float delta = maxC - minC;
+    float l = (maxC + minC) * 0.5f;
+
+    constexpr float kMinIconLightness = 0.72f;
+    if (delta < 1e-5f || l >= kMinIconLightness)
+        return argb;
+
+    const float s = delta / (1.0f - std::fabs(2.0f * l - 1.0f));
+    float h = 0.0f;
+    if (maxC == r)
+        h = std::fmod((g - b) / delta, 6.0f);
+    else if (maxC == g)
+        h = ((b - r) / delta) + 2.0f;
+    else
+        h = ((r - g) / delta) + 4.0f;
+    h *= 60.0f;
+    if (h < 0.0f)
+        h += 360.0f;
+
+    l = kMinIconLightness;
+    const float c = (1.0f - std::fabs(2.0f * l - 1.0f)) * s;
+    const float x = c * (1.0f - std::fabs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
+    const float m = l - c * 0.5f;
+    float nr = 0.0f, ng = 0.0f, nb = 0.0f;
+    if (h < 60.0f) { nr = c; ng = x; }
+    else if (h < 120.0f) { nr = x; ng = c; }
+    else if (h < 180.0f) { ng = c; nb = x; }
+    else if (h < 240.0f) { ng = x; nb = c; }
+    else if (h < 300.0f) { nr = x; nb = c; }
+    else { nr = c; nb = x; }
+
+    const uint32_t rb = uint32_t(std::lround(std::clamp(nr + m, 0.0f, 1.0f) * 255.0f));
+    const uint32_t gb = uint32_t(std::lround(std::clamp(ng + m, 0.0f, 1.0f) * 255.0f));
+    const uint32_t bb = uint32_t(std::lround(std::clamp(nb + m, 0.0f, 1.0f) * 255.0f));
+    return (argb & 0xff000000u) | (rb << 16) | (gb << 8) | bb;
+}
+
 static std::string themeTintSuffix(const Theme& theme)
 {
     if (!theme.tintedIcons)
         return {};
     char buf[32];
-    snprintf(buf, sizeof(buf), "#tint%08x", theme.highlight.argb());
+    snprintf(buf, sizeof(buf), "#tint%08x", brightIconTintArgb(theme.highlight.argb()));
     return buf;
 }
 
-static sk_sp<SkColorFilter> duotoneColorFilter(uint32_t argb)
+static sk_sp<SkColorFilter> duotoneColorFilter(uint32_t rawArgb)
 {
+    const uint32_t argb = brightIconTintArgb(rawArgb);
     static std::mutex mutex;
     static uint32_t cachedArgb = 0;
     static sk_sp<SkColorFilter> cachedFilter;
