@@ -509,7 +509,9 @@ static bool shouldTintIconPath(const std::string& path)
         || path.find("/cutefish-compositor/") != std::string::npos)
         return false;
     return path.find("apps/") != std::string::npos
+        || path.find("apps@") != std::string::npos
         || path.find("places/") != std::string::npos
+        || path.find("places@") != std::string::npos
         || path.find("pixmaps/") != std::string::npos
         || path.find("folder") != std::string::npos
         || path.find("inode-directory") != std::string::npos;
