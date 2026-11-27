@@ -527,17 +527,19 @@ static std::string themeTintSuffix(const Theme& theme)
     return buf;
 }
 
-static sk_sp<SkImage> applyDuotoneTint(sk_sp<SkImage> image, const Theme& theme)
+static sk_sp<SkColorFilter> duotoneColorFilter(uint32_t argb)
 {
-    if (!image || !theme.tintedIcons)
-        return image;
-    image = image->makeRasterImage(nullptr);
-    if (!image)
-        return nullptr;
+    static std::mutex mutex;
+    static uint32_t cachedArgb = 0;
+    static sk_sp<SkColorFilter> cachedFilter;
 
-    const float ar = float((theme.highlight.argb() >> 16) & 0xff) / 255.0f;
-    const float ag = float((theme.highlight.argb() >> 8) & 0xff) / 255.0f;
-    const float ab = float(theme.highlight.argb() & 0xff) / 255.0f;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (cachedFilter && cachedArgb == argb)
+        return cachedFilter;
+
+    const float ar = float((argb >> 16) & 0xff) / 255.0f;
+    const float ag = float((argb >> 8) & 0xff) / 255.0f;
+    const float ab = float(argb & 0xff) / 255.0f;
 
     constexpr float lr = 0.2126f;
     constexpr float lg = 0.7152f;
@@ -553,13 +555,26 @@ static sk_sp<SkImage> applyDuotoneTint(sk_sp<SkImage> image, const Theme& theme)
         0.0f,       0.0f,       0.0f,       1.0f, 0.0f,
     };
 
+    cachedArgb = argb;
+    cachedFilter = SkColorFilters::Matrix(mat);
+    return cachedFilter;
+}
+
+static sk_sp<SkImage> applyDuotoneTint(sk_sp<SkImage> image, const Theme& theme)
+{
+    if (!image || !theme.tintedIcons)
+        return image;
+
+    sk_sp<SkColorFilter> filter = duotoneColorFilter(theme.highlight.argb());
+    if (!filter)
+        return image;
+
     sk_sp<SkSurface> surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(image->width(), image->height()));
     if (!surface)
         return image;
 
     SkPaint paint;
-    paint.setColorFilter(SkColorFilters::Matrix(mat));
-    surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+    paint.setColorFilter(std::move(filter));
     surface->getCanvas()->drawImage(image, 0, 0, SkSamplingOptions(), &paint);
     return surface->makeImageSnapshot();
 }
@@ -1670,54 +1685,55 @@ void IconLoader::preloadThemeIcons(const std::vector<std::string>& names, int si
     const std::string tintSuffix = themeTintSuffix(activeTheme);
     auto pending = std::make_shared<std::vector<Pending>>();
     for (const std::string& name : names) {
-const std::string baseKey = "theme:" + activeTheme.iconTheme + "/" + name + "@" + std::to_string(size) + "x"
-+ std::to_string(device);
-if (name.starts_with('/')) {
-const bool tintable = shouldTintIconPath(name);
-const std::string key = baseKey + (tintable ? tintSuffix : std::string());
-if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
-continue;
-pending->push_back({key, name, {}, tintable, nullptr});
-continue;
+        const std::string baseKey = "theme:" + activeTheme.iconTheme + "/" + name + "@" + std::to_string(size) + "x"
+                + std::to_string(device);
+        if (name.starts_with('/')) {
+            const bool tintable = shouldTintIconPath(name);
+            const std::string key = baseKey + (tintable ? tintSuffix : std::string());
+            if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
+                continue;
+            pending->push_back({key, name, {}, tintable, nullptr});
+            continue;
+        }
+        Resolved resolved = resolve(name, size, scale);
+        const bool tintable = shouldTintIconPath(resolved.path);
+        const std::string key = baseKey + (tintable ? tintSuffix : std::string());
+        if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
+            continue;
+        if (datedIcon(resolved, key, size, device))
+            continue;
+        if (!resolved.path.empty())
+            pending->push_back({key, std::move(resolved.path), std::move(resolved.plate), tintable, nullptr});
+    }
+    if (pending->empty()) {
+        if (finished)
+            finished();
+        return;
+    }
+    auto remaining = std::make_shared<std::atomic<size_t>>(pending->size());
+    auto done = std::make_shared<std::function<void()>>(std::move(finished));
+    base::EventLoop& loop = Application::instance()->loop();
+    for (size_t i = 0; i < pending->size(); ++i) {
+        std::thread([this, pending, i, device, remaining, done, &loop, activeTheme] {
+            Pending& item = (*pending)[i];
+            sk_sp<SkImage> img = rasterise(item.path, device, nullptr, item.plate);
+            if (img && item.tintable)
+                img = applyDuotoneTint(std::move(img), activeTheme);
+            item.image = std::move(img);
+            loop.post([this, pending, remaining, done] {
+                if (--*remaining > 0)
+                    return;
+                for (Pending& entry : *pending) {
+                    if (entry.image && !cached(entry.key))
+                        store(entry.key, std::move(entry.image));
+                }
+                if (*done)
+                    (*done)();
+            });
+        }).detach();
+    }
 }
-Resolved resolved = resolve(name, size, scale);
-const bool tintable = shouldTintIconPath(resolved.path);
-const std::string key = baseKey + (tintable ? tintSuffix : std::string());
-if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
-continue;
-if (datedIcon(resolved, key, size, device))
-continue;
-if (!resolved.path.empty())
-pending->push_back({key, std::move(resolved.path), std::move(resolved.plate), tintable, nullptr});
-}
-if (pending->empty()) {
-if (finished)
-finished();
-return;
-}
-auto remaining = std::make_shared<std::atomic<size_t>>(pending->size());
-auto done = std::make_shared<std::function<void()>>(std::move(finished));
-base::EventLoop& loop = Application::instance()->loop();
-for (size_t i = 0; i < pending->size(); ++i) {
-std::thread([this, pending, i, device, remaining, done, &loop, activeTheme] {
-Pending& item = (*pending)[i];
-item.image = rasterise(item.path, device, nullptr, item.plate);
-loop.post([this, pending, remaining, done, activeTheme] {
-if (--*remaining > 0)
-return;
-for (Pending& entry : *pending) {
-if (entry.image && !cached(entry.key)) {
-if (entry.tintable)
-entry.image = applyDuotoneTint(std::move(entry.image), activeTheme);
-store(entry.key, std::move(entry.image));
-}
-}
-if (*done)
-(*done)();
-});
-}).detach();
-}
-}
+
 sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, double scale)
 {
 const int device = int(std::lround(size * scale));
