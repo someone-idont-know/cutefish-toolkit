@@ -1474,7 +1474,7 @@ sk_sp<SkImage> IconLoader::renderSvgData(sk_sp<SkData> data, int width, int heig
 
 static bool isTintableIconPath(const std::string& path, int size)
 {
-    if (size < 14 || path.empty())
+    if (path.empty())
         return false;
     if (path.find("podctl") != std::string::npos || path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
         return false;
@@ -1637,7 +1637,7 @@ sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, int icon
     } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
     }
-    const Resolved resolved = resolve(name, size, iconScale);
+    Resolved resolved = name.starts_with('/') ? Resolved{name, {}, {}} : resolve(name, size, iconScale);
     if (resolved.path.empty())
         return nullptr;
     const bool tintable = isTintableIconPath(resolved.path, size);
@@ -1733,7 +1733,7 @@ sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, double s
     } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
     }
-    const Resolved resolved = resolve(name, size, scale);
+    Resolved resolved = name.starts_with('/') ? Resolved{name, {}, {}} : resolve(name, size, scale);
     if (resolved.path.empty())
         return nullptr;
     const bool tintable = isTintableIconPath(resolved.path, size);
