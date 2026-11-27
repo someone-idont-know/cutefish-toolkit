@@ -1478,7 +1478,10 @@ static bool isTintableIconPath(const std::string& path, int size)
         return false;
     if (path.find("podctl") != std::string::npos || path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
         return false;
-    // Never tint system tray, status, panel, action, emblem, device, or sidebar category icons
+    // Always allow Launchpad and Trash even inside /cutefish-compositor/
+    if (path.find("launchpad") != std::string::npos || path.find("user-trash") != std::string::npos)
+        return true;
+    // Never tint system tray, status, panel, action, emblem, device, or shell/settings UI icons
     if (path.find("status/") != std::string::npos
         || path.find("panel/") != std::string::npos
         || path.find("emblems/") != std::string::npos
@@ -1488,13 +1491,13 @@ static bool isTintableIconPath(const std::string& path, int size)
         || path.find("/cutefish-settings/") != std::string::npos
         || path.find("/cutefish-compositor/") != std::string::npos)
         return false;
-    // Allowlist: applications, folders/places, mimetypes (file selector), pixmaps, Launchpad, and Trash
+    // Allowlist: applications, folders/places, mimetypes (file selector), pixmaps, and generic folder/file icons
     if (path.find("apps/") != std::string::npos
         || path.find("places/") != std::string::npos
         || path.find("mimetypes/") != std::string::npos
         || path.find("pixmaps/") != std::string::npos
-        || path.find("launchpad") != std::string::npos
-        || path.find("user-trash") != std::string::npos)
+        || path.find("folder") != std::string::npos
+        || path.find("inode-directory") != std::string::npos)
         return true;
     return false;
 }
