@@ -1494,7 +1494,6 @@ static bool isTintableIconPath(const std::string& path, int size)
     // Allowlist: applications, folders/places, mimetypes (file selector), pixmaps, and generic folder/file icons
     if (path.find("apps/") != std::string::npos
         || path.find("places/") != std::string::npos
-        || path.find("mimetypes/") != std::string::npos
         || path.find("pixmaps/") != std::string::npos
         || path.find("folder") != std::string::npos
         || path.find("inode-directory") != std::string::npos)
@@ -1575,15 +1574,20 @@ sk_sp<SkImage> IconLoader::pixmap(const std::string& name, int pixels)
 {
     if (pixels <= 0)
         return nullptr;
-    const bool tintable = isTintableIconPath(name, pixels);
-    const std::string key = "pixmap:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(pixels)
-            + (tintable ? tintCacheSuffix() : std::string());
-    if (sk_sp<SkImage> image = cached(key))
+    const std::string baseKey = "pixmap:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(pixels);
+    const std::string suffix = tintCacheSuffix();
+    if (!suffix.empty()) {
+        if (sk_sp<SkImage> image = cached(baseKey + suffix))
+            return image;
+    } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
+    }
     const Resolved resolved = resolve(name, pixels, 1);
     const std::string& path = resolved.path;
     if (path.empty())
         return nullptr;
+    const bool tintable = isTintableIconPath(path, pixels);
+    const std::string key = baseKey + (tintable ? suffix : std::string());
     if (sk_sp<SkImage> dated = datedIcon(resolved, key, pixels, pixels))
         return dated;
     sk_sp<SkImage> image;
