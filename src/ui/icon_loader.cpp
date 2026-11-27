@@ -528,6 +528,9 @@ static sk_sp<SkImage> applyDuotoneTint(sk_sp<SkImage> image, const Theme& theme)
 {
     if (!image || !theme.tintedIcons)
         return image;
+    image = image->makeRasterImage(nullptr);
+    if (!image)
+        return nullptr;
 
     const float ar = float((theme.highlight.argb() >> 16) & 0xff) / 255.0f;
     const float ag = float((theme.highlight.argb() >> 8) & 0xff) / 255.0f;
