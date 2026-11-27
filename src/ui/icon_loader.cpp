@@ -1354,8 +1354,7 @@ sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string
     sk_sp<SkImage> image = renderDated(resolved.dated, pixels, size < kDatedAloneSize || pixels < kDatedAlonePixels, today);
     if (!image)
         return nullptr;
-    if (isTintableIconPath(resolved.path, size))
-        image = applyAccentIconTint(std::move(image));
+    image = applyAccentIconTint(std::move(image));
     store(key, image);
     m_datedKeys.insert(key);
     watchDate();
@@ -1475,21 +1474,24 @@ sk_sp<SkImage> IconLoader::renderSvgData(sk_sp<SkData> data, int width, int heig
 
 static bool isTintableIconPath(const std::string& path, int size)
 {
-    if (size < 24 || path.empty())
+    if (size < 16 || path.empty())
         return false;
     if (path.find("podctl") != std::string::npos || path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
         return false;
-    // Never tint system tray, status, panel, action, emblem, or device icons
+    // Never tint system tray, status, panel, action, emblem, device, or sidebar category icons
     if (path.find("/status/") != std::string::npos
         || path.find("/panel/") != std::string::npos
         || path.find("/emblems/") != std::string::npos
         || path.find("/actions/") != std::string::npos
         || path.find("/devices/") != std::string::npos
-        || path.find("/categories/") != std::string::npos)
+        || path.find("/categories/") != std::string::npos
+        || path.find("/cutefish-settings/") != std::string::npos
+        || path.find("/cutefish-compositor/") != std::string::npos)
         return false;
-    // Allowlist: applications, folders/places, pixmaps, Launchpad, and Trash
+    // Allowlist: applications, folders/places, mimetypes (file selector), pixmaps, Launchpad, and Trash
     if (path.find("/apps/") != std::string::npos
         || path.find("/places/") != std::string::npos
+        || path.find("/mimetypes/") != std::string::npos
         || path.find("/pixmaps/") != std::string::npos
         || path.find("launchpad") != std::string::npos
         || path.find("user-trash") != std::string::npos)
@@ -1629,9 +1631,9 @@ sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, int icon
     if (!suffix.empty()) {
         if (sk_sp<SkImage> image = cached(baseKey + suffix))
             return image;
-    }
-    if (sk_sp<SkImage> image = cached(baseKey))
+    } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
+    }
     const Resolved resolved = resolve(name, size, iconScale);
     if (resolved.path.empty())
         return nullptr;
@@ -1717,16 +1719,24 @@ void IconLoader::preloadThemeIcons(const std::vector<std::string>& names, int si
 sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, double scale)
 {
     const int device = int(std::lround(size * scale));
-    const std::string key = "theme:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(size) + "x"
-            + std::to_string(device) + tintCacheSuffix();
-    if (sk_sp<SkImage> image = cached(key))
+    const std::string baseKey = "theme:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(size) + "x"
+            + std::to_string(device);
+    const std::string suffix = tintCacheSuffix();
+    if (!suffix.empty()) {
+        if (sk_sp<SkImage> image = cached(baseKey + suffix))
+            return image;
+    } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
+    }
     const Resolved resolved = resolve(name, size, scale);
     if (resolved.path.empty())
         return nullptr;
+    const bool tintable = isTintableIconPath(resolved.path, size);
+    const std::string key = baseKey + (tintable ? suffix : std::string());
     if (sk_sp<SkImage> dated = datedIcon(resolved, key, size, device))
         return dated;
-    sk_sp<SkImage> image = applyAccentIconTint(rasterise(resolved.path, device, nullptr, resolved.plate));
+    sk_sp<SkImage> raw = rasterise(resolved.path, device, nullptr, resolved.plate);
+    sk_sp<SkImage> image = tintable ? applyAccentIconTint(std::move(raw)) : std::move(raw);
     if (image)
         store(key, image);
     return image;
