@@ -3,7 +3,9 @@
 
 #include "ui/appearance.h"
 
+#include <cctype>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <systemd/sd-bus.h>
 
@@ -17,6 +19,28 @@ static constexpr const char* kPath = "/org/cutefish/Services/Appearance";
 static constexpr const char* kInterface = "org.cutefish.Services.Appearance";
 
 // The accents, in the order of the setting's index.
+
+static std::optional<Color> parseHexRgb(const std::string& hex)
+{
+    if (hex.size() != 7 || hex[0] != '#')
+        return std::nullopt;
+    uint32_t rgb = 0;
+    for (size_t i = 1; i < 7; ++i) {
+        const char c = hex[i];
+        uint32_t nib = 0;
+        if (c >= '0' && c <= '9')
+            nib = uint32_t(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            nib = uint32_t(10 + (c - 'a'));
+        else if (c >= 'A' && c <= 'F')
+            nib = uint32_t(10 + (c - 'A'));
+        else
+            return std::nullopt;
+        rgb = (rgb << 4) | nib;
+    }
+    return Color::rgb(rgb);
+}
+
 static const Color kAccents[] = {
     accent::blue, accent::red, accent::green, accent::purple, accent::pink, accent::orange, accent::grey,
 };
@@ -66,8 +90,8 @@ int AppearanceWatcher::changed(sd_bus_message* message, void* data, sd_bus_error
     auto* self = static_cast<AppearanceWatcher*>(data);
     const char* member = sd_bus_message_get_member(message);
     // Wallpaper and cursor signals change nothing the toolkit draws.
-    if (!member || std::strstr(member, "allpaper") || std::strstr(member, "ursor")
-        || std::strstr(member, "ackground"))
+    if (!member || (std::strstr(member, "allpaper") && std::strcmp(member, "autoAccentFromWallpaperChanged") != 0)
+        || std::strstr(member, "ursor") || std::strstr(member, "ackground"))
         return 0;
     sd_bus_slot_unref(self->m_call);
     self->m_call = nullptr;
@@ -103,6 +127,8 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
     std::string iconTheme = Theme::current().iconTheme;
     bool continuous = Theme::current().continuousCorners;
     bool coloredControls = Theme::current().coloredWindowControls;
+    bool tintedIcons = Theme::current().tintedIcons;
+    std::string customAccent;
 
     if (sd_bus_message_enter_container(reply, 'a', "{sv}") < 0)
         return;
@@ -124,6 +150,8 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
                 continuous = value;
             else if (key == "coloredWindowControls")
                 coloredControls = value;
+            else if (key == "tintedIcons")
+                tintedIcons = value;
         } else if (type == "i") {
             int value = 0;
             sd_bus_message_read(reply, "i", &value);
@@ -143,6 +171,8 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
                 fixedFamily = value;
             else if (key == "iconTheme" && value && *value)
                 iconTheme = value;
+            else if (key == "customAccentColor" && value)
+                customAccent = value;
         } else {
             sd_bus_message_skip(reply, contents);
         }
@@ -152,7 +182,9 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
     sd_bus_message_exit_container(reply);
 
     Theme theme = dark ? Theme::dark() : Theme::light();
-    if (accent >= 0 && accent < int(std::size(kAccents)))
+    if (const auto custom = parseHexRgb(customAccent))
+        theme.highlight = *custom;
+    else if (accent >= 0 && accent < int(std::size(kAccents)))
         theme.highlight = kAccents[accent];
     theme.fontPointSize = pointSize;
     theme.fontFamily = family;
@@ -160,6 +192,7 @@ void AppearanceWatcher::apply(sd_bus_message* reply)
     theme.iconTheme = iconTheme;
     theme.continuousCorners = continuous;
     theme.coloredWindowControls = coloredControls;
+    theme.tintedIcons = tintedIcons;
     Theme::setCurrent(theme);
 }
 

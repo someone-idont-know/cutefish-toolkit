@@ -45,6 +45,8 @@ struct Theme
     bool continuousCorners = true;
     // The title bar controls as red, yellow and green dots instead of plates.
     bool coloredWindowControls = false;
+    // Tint app and folder icons with the active accent colour.
+    bool tintedIcons = false;
 
     // Points to logical pixels at the 96 dpi logical resolution.
     double fontSize() const { return fontPointSize * 4 / 3; }
