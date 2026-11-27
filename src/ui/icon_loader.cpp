@@ -487,6 +487,77 @@ IconLoader& IconLoader::instance()
     return loader;
 }
 
+static bool shouldTintIconPath(const std::string& path)
+{
+    if (path.empty())
+        return false;
+    if (path.find("podctl") != std::string::npos
+        || path.ends_with("-symbolic.svg")
+        || path.ends_with("-symbolic.png"))
+        return false;
+    if (path.find("launchpad") != std::string::npos
+        || path.find("user-trash") != std::string::npos)
+        return true;
+    if (path.find("status/") != std::string::npos
+        || path.find("panel/") != std::string::npos
+        || path.find("emblems/") != std::string::npos
+        || path.find("actions/") != std::string::npos
+        || path.find("devices/") != std::string::npos
+        || path.find("categories/") != std::string::npos
+        || path.find("mimetypes/") != std::string::npos
+        || path.find("/cutefish-settings/") != std::string::npos
+        || path.find("/cutefish-compositor/") != std::string::npos)
+        return false;
+    return path.find("apps/") != std::string::npos
+        || path.find("places/") != std::string::npos
+        || path.find("pixmaps/") != std::string::npos
+        || path.find("folder") != std::string::npos
+        || path.find("inode-directory") != std::string::npos;
+}
+
+static std::string themeTintSuffix(const Theme& theme)
+{
+    if (!theme.tintedIcons)
+        return {};
+    char buf[32];
+    snprintf(buf, sizeof(buf), "#tint%08x", theme.highlight.argb());
+    return buf;
+}
+
+static sk_sp<SkImage> applyDuotoneTint(sk_sp<SkImage> image, const Theme& theme)
+{
+    if (!image || !theme.tintedIcons)
+        return image;
+
+    const float ar = float((theme.highlight.argb() >> 16) & 0xff) / 255.0f;
+    const float ag = float((theme.highlight.argb() >> 8) & 0xff) / 255.0f;
+    const float ab = float(theme.highlight.argb() & 0xff) / 255.0f;
+
+    constexpr float lr = 0.2126f;
+    constexpr float lg = 0.7152f;
+    constexpr float lb = 0.0722f;
+    const float spanR = 0.85f * ar + 0.15f - 0.18f * ar;
+    const float spanG = 0.85f * ag + 0.15f - 0.18f * ag;
+    const float spanB = 0.85f * ab + 0.15f - 0.18f * ab;
+
+    const float mat[20] = {
+        lr * spanR, lg * spanR, lb * spanR, 0.0f, 0.18f * ar,
+        lr * spanG, lg * spanG, lb * spanG, 0.0f, 0.18f * ag,
+        lr * spanB, lg * spanB, lb * spanB, 0.0f, 0.18f * ab,
+        0.0f,       0.0f,       0.0f,       1.0f, 0.0f,
+    };
+
+    sk_sp<SkSurface> surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(image->width(), image->height()));
+    if (!surface)
+        return image;
+
+    SkPaint paint;
+    paint.setColorFilter(SkColorFilters::Matrix(mat));
+    surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+    surface->getCanvas()->drawImage(image, 0, 0, SkSamplingOptions(), &paint);
+    return surface->makeImageSnapshot();
+}
+
 sk_sp<SkImage> IconLoader::cached(const std::string& key)
 {
     const auto it = m_index.find(key);
@@ -1338,23 +1409,15 @@ static std::time_t wallClockSeconds()
     return now.tv_sec;
 }
 
-static bool isTintableIconPath(const std::string& path, int size);
-static std::string tintCacheSuffix();
-static sk_sp<SkImage> applyAccentIconTint(sk_sp<SkImage> image);
-
-sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string& rawKey, int size, int pixels)
+sk_sp<SkImage> IconLoader::datedIcon(const Resolved& resolved, const std::string& key, int size, int pixels)
 {
     if (resolved.dated.empty())
         return nullptr;
-    const std::string suffix = tintCacheSuffix();
-    const std::string key = (!suffix.empty() && rawKey.find("#tint") == std::string::npos) ? (rawKey + suffix) : rawKey;
-    if (sk_sp<SkImage> hit = cached(key))
-        return hit;
     const base::CalendarDate today = base::DateTime::fromSecondsSinceEpoch(wallClockSeconds()).date;
     sk_sp<SkImage> image = renderDated(resolved.dated, pixels, size < kDatedAloneSize || pixels < kDatedAlonePixels, today);
     if (!image)
         return nullptr;
-    image = applyAccentIconTint(std::move(image));
+    image = applyDuotoneTint(std::move(image), Theme::current());
     store(key, image);
     m_datedKeys.insert(key);
     watchDate();
@@ -1471,45 +1534,13 @@ sk_sp<SkImage> IconLoader::renderSvgData(sk_sp<SkData> data, int width, int heig
     return data ? renderSvg(loadSvg(std::move(data)), width, nullptr, height) : nullptr;
 }
 
-
-static bool isTintableIconPath(const std::string& path, int size)
-{
-    if (path.empty())
-        return false;
-    if (path.find("podctl") != std::string::npos || path.ends_with("-symbolic.svg") || path.ends_with("-symbolic.png"))
-        return false;
-    // Always allow Launchpad and Trash even inside /cutefish-compositor/
-    if (path.find("launchpad") != std::string::npos || path.find("user-trash") != std::string::npos)
-        return true;
-    // Never tint system tray, status, panel, action, emblem, device, or shell/settings UI icons
-    if (path.find("status/") != std::string::npos
-        || path.find("panel/") != std::string::npos
-        || path.find("emblems/") != std::string::npos
-        || path.find("actions/") != std::string::npos
-        || path.find("devices/") != std::string::npos
-        || path.find("categories/") != std::string::npos
-        || path.find("/cutefish-settings/") != std::string::npos
-        || path.find("/cutefish-compositor/") != std::string::npos)
-        return false;
-    // Allowlist: applications, folders/places, mimetypes (file selector), pixmaps, and generic folder/file icons
-    if (path.find("apps/") != std::string::npos
-        || path.find("places/") != std::string::npos
-        || path.find("pixmaps/") != std::string::npos
-        || path.find("folder") != std::string::npos
-        || path.find("inode-directory") != std::string::npos)
-        return true;
-    return false;
-}
-
-static std::string tintCacheSuffix();
-static sk_sp<SkImage> applyAccentIconTint(sk_sp<SkImage> image);
-
 sk_sp<SkImage> IconLoader::svg(const std::string& path, int width, int height, const Color* tint)
 {
+    const Theme& theme = Theme::current();
+    const bool tintable = !tint && shouldTintIconPath(path);
     char suffix[64];
     snprintf(suffix, sizeof(suffix), "@%dx%d#%08x%s", width, height, tint ? tint->argb() : 0, tint ? "t" : "");
-    const bool isTintableSvg = !tint && isTintableIconPath(path, std::max(width, height));
-    const std::string key = "svg:" + path + suffix + (isTintableSvg ? tintCacheSuffix() : std::string());
+    const std::string key = "svg:" + path + suffix + (tintable ? themeTintSuffix(theme) : std::string());
     if (sk_sp<SkImage> image = cached(key))
         return image;
     sk_sp<SkData> data = SkData::MakeFromFileName(path.c_str());
@@ -1517,67 +1548,22 @@ sk_sp<SkImage> IconLoader::svg(const std::string& path, int width, int height, c
         return nullptr;
     sk_sp<SkImage> image = renderSvg(loadSvg(std::move(data)), width, tint, height);
     if (image) {
-        if (isTintableSvg)
-            image = applyAccentIconTint(std::move(image));
+        if (tintable)
+            image = applyDuotoneTint(std::move(image), theme);
         store(key, image);
     }
     return image;
-}
-
-
-static std::string tintCacheSuffix()
-{
-    const Theme& theme = Theme::current();
-    if (!theme.tintedIcons)
-        return {};
-    char buf[32];
-    snprintf(buf, sizeof(buf), "#tint%08x", theme.highlight.argb());
-    return buf;
-}
-
-static sk_sp<SkImage> applyAccentIconTint(sk_sp<SkImage> image)
-{
-    const Theme& theme = Theme::current();
-    if (!image || !theme.tintedIcons)
-        return image;
-
-    const float ar = float((theme.highlight.argb() >> 16) & 0xff) / 255.0f;
-    const float ag = float((theme.highlight.argb() >> 8) & 0xff) / 255.0f;
-    const float ab = float(theme.highlight.argb() & 0xff) / 255.0f;
-
-    constexpr float lr = 0.2126f;
-    constexpr float lg = 0.7152f;
-    constexpr float lb = 0.0722f;
-    const float spanR = 0.85f * ar + 0.15f - 0.18f * ar;
-    const float spanG = 0.85f * ag + 0.15f - 0.18f * ag;
-    const float spanB = 0.85f * ab + 0.15f - 0.18f * ab;
-
-    const float mat[20] = {
-        lr * spanR, lg * spanR, lb * spanR, 0.0f, 0.18f * ar,
-        lr * spanG, lg * spanG, lb * spanG, 0.0f, 0.18f * ag,
-        lr * spanB, lg * spanB, lb * spanB, 0.0f, 0.18f * ab,
-        0.0f,       0.0f,       0.0f,       1.0f, 0.0f,
-    };
-
-    sk_sp<SkSurface> surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(image->width(), image->height()));
-    if (!surface)
-        return image;
-
-    SkPaint paint;
-    paint.setColorFilter(SkColorFilters::Matrix(mat));
-    surface->getCanvas()->clear(SK_ColorTRANSPARENT);
-    surface->getCanvas()->drawImage(image, 0, 0, SkSamplingOptions(), &paint);
-    return surface->makeImageSnapshot();
 }
 
 sk_sp<SkImage> IconLoader::pixmap(const std::string& name, int pixels)
 {
     if (pixels <= 0)
         return nullptr;
-    const std::string baseKey = "pixmap:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(pixels);
-    const std::string suffix = tintCacheSuffix();
-    if (!suffix.empty()) {
-        if (sk_sp<SkImage> image = cached(baseKey + suffix))
+    const Theme& theme = Theme::current();
+    const std::string baseKey = "pixmap:" + theme.iconTheme + "/" + name + "@" + std::to_string(pixels);
+    const std::string tintSuffix = themeTintSuffix(theme);
+    if (!tintSuffix.empty()) {
+        if (sk_sp<SkImage> image = cached(baseKey + tintSuffix))
             return image;
     } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
@@ -1586,8 +1572,8 @@ sk_sp<SkImage> IconLoader::pixmap(const std::string& name, int pixels)
     const std::string& path = resolved.path;
     if (path.empty())
         return nullptr;
-    const bool tintable = isTintableIconPath(path, pixels);
-    const std::string key = baseKey + (tintable ? suffix : std::string());
+    const bool tintable = shouldTintIconPath(path);
+    const std::string key = baseKey + (tintable ? tintSuffix : std::string());
     if (sk_sp<SkImage> dated = datedIcon(resolved, key, pixels, pixels))
         return dated;
     sk_sp<SkImage> image;
@@ -1605,7 +1591,7 @@ sk_sp<SkImage> IconLoader::pixmap(const std::string& name, int pixels)
     }
     if (image) {
         if (tintable)
-            image = applyAccentIconTint(std::move(image));
+            image = applyDuotoneTint(std::move(image), theme);
         store(key, image);
     }
     return image;
@@ -1632,123 +1618,126 @@ static std::string fittedDrawing(const std::string& path, int pixels)
 
 sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, int iconScale, int pixels)
 {
-    const std::string baseKey = "theme:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(size) + "x"
+    const Theme& theme = Theme::current();
+    const std::string baseKey = "theme:" + theme.iconTheme + "/" + name + "@" + std::to_string(size) + "x"
             + std::to_string(iconScale) + ":" + std::to_string(pixels);
-    const std::string suffix = tintCacheSuffix();
-    if (!suffix.empty()) {
-        if (sk_sp<SkImage> image = cached(baseKey + suffix))
+    const std::string tintSuffix = themeTintSuffix(theme);
+    if (!tintSuffix.empty()) {
+        if (sk_sp<SkImage> image = cached(baseKey + tintSuffix))
             return image;
     } else if (sk_sp<SkImage> image = cached(baseKey)) {
         return image;
     }
-    Resolved resolved = name.starts_with('/') ? Resolved{name, {}, {}} : resolve(name, size, iconScale);
+    const Resolved resolved = name.starts_with('/') ? Resolved{name, {}, {}} : resolve(name, size, iconScale);
     if (resolved.path.empty())
         return nullptr;
-    const bool tintable = isTintableIconPath(resolved.path, size);
-    const std::string key = baseKey + (tintable ? suffix : std::string());
+    const bool tintable = shouldTintIconPath(resolved.path);
+    const std::string key = baseKey + (tintable ? tintSuffix : std::string());
     if (sk_sp<SkImage> dated = datedIcon(resolved, key, size, pixels))
         return dated;
-    sk_sp<SkImage> raw = rasterise(fittedDrawing(resolved.path, pixels), pixels, nullptr, resolved.plate);
-    sk_sp<SkImage> image = tintable ? applyAccentIconTint(std::move(raw)) : std::move(raw);
-    if (image)
+    sk_sp<SkImage> image = rasterise(fittedDrawing(resolved.path, pixels), pixels, nullptr, resolved.plate);
+    if (image) {
+        if (tintable)
+            image = applyDuotoneTint(std::move(image), theme);
         store(key, image);
+    }
     return image;
 }
 
-void IconLoader::preloadThemeIcons(const std::vector<std::string>& names, int size, double scale,
-                                   std::function<void()> done)
+void IconLoader::preloadThemeIcons(const std::vector<std::string>& names, int size, double scale, std::function<void()> finished)
 {
+    if (names.empty() || size <= 0 || scale <= 0) {
+        if (finished)
+            finished();
+        return;
+    }
     const int device = int(std::lround(size * scale));
     struct Pending
     {
-        std::string baseKey;
+        std::string key;
         std::string path;
         std::string plate;
         bool tintable = false;
         sk_sp<SkImage> image;
     };
-    const std::string initialSuffix = tintCacheSuffix();
+    const Theme activeTheme = Theme::current();
+    const std::string tintSuffix = themeTintSuffix(activeTheme);
     auto pending = std::make_shared<std::vector<Pending>>();
     for (const std::string& name : names) {
-        const std::string baseKey = "theme:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(size) + "x"
-                + std::to_string(device);
-        if (name.starts_with('/')) {
-            const bool tintable = isTintableIconPath(name, size);
-            const std::string checkKey = baseKey + (tintable ? initialSuffix : std::string());
-            if (cached(checkKey) || std::any_of(pending->begin(), pending->end(), [&baseKey](const Pending& p) { return p.baseKey == baseKey; }))
-                continue;
-            pending->push_back({baseKey, name, {}, tintable, nullptr});
-            continue;
-        }
-        Resolved resolved = resolve(name, size, scale);
-        const bool tintable = isTintableIconPath(resolved.path, size);
-        const std::string checkKey = baseKey + (tintable ? initialSuffix : std::string());
-        if (cached(checkKey) || std::any_of(pending->begin(), pending->end(), [&baseKey](const Pending& p) { return p.baseKey == baseKey; }))
-            continue;
-        // Text is drawn on this thread.
-        if (datedIcon(resolved, checkKey, size, device))
-            continue;
-        if (!resolved.path.empty())
-            pending->push_back({baseKey, std::move(resolved.path), std::move(resolved.plate), tintable, nullptr});
-    }
-    if (pending->empty()) {
-        if (done)
-            done();
-        return;
-    }
-    // One job per icon, so the pool's threads share them; the last one in
-    // stores them all.
-    auto remaining = std::make_shared<size_t>(pending->size());
-    auto finished = std::make_shared<std::function<void()>>(std::move(done));
-    for (size_t i = 0; i < pending->size(); ++i) {
-        base::ThreadPool::global()
-            .run([pending, i, device] {
-                     Pending& entry = (*pending)[i];
-                     entry.image = rasterise(entry.path, device, nullptr, entry.plate);
-                 },
-                 [this, pending, remaining, finished] {
-                     if (--*remaining > 0)
-                         return;
-                     const std::string liveSuffix = tintCacheSuffix();
-                     for (Pending& entry : *pending) {
-                         const std::string finalKey = entry.baseKey + (entry.tintable ? liveSuffix : std::string());
-                         if (entry.image && !cached(finalKey)) {
-                             if (entry.tintable && !liveSuffix.empty())
-                                 entry.image = applyAccentIconTint(std::move(entry.image));
-                             store(finalKey, std::move(entry.image));
-                         }
-                     }
-                     if (*finished)
-                         (*finished)();
-                 })
-            .detach();
-    }
+const std::string baseKey = "theme:" + activeTheme.iconTheme + "/" + name + "@" + std::to_string(size) + "x"
++ std::to_string(device);
+if (name.starts_with('/')) {
+const bool tintable = shouldTintIconPath(name);
+const std::string key = baseKey + (tintable ? tintSuffix : std::string());
+if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
+continue;
+pending->push_back({key, name, {}, tintable, nullptr});
+continue;
 }
-
+Resolved resolved = resolve(name, size, scale);
+const bool tintable = shouldTintIconPath(resolved.path);
+const std::string key = baseKey + (tintable ? tintSuffix : std::string());
+if (cached(key) || std::any_of(pending->begin(), pending->end(), [&key](const Pending& p) { return p.key == key; }))
+continue;
+if (datedIcon(resolved, key, size, device))
+continue;
+if (!resolved.path.empty())
+pending->push_back({key, std::move(resolved.path), std::move(resolved.plate), tintable, nullptr});
+}
+if (pending->empty()) {
+if (finished)
+finished();
+return;
+}
+auto remaining = std::make_shared<std::atomic<size_t>>(pending->size());
+auto done = std::make_shared<std::function<void()>>(std::move(finished));
+base::EventLoop& loop = Application::instance()->loop();
+for (size_t i = 0; i < pending->size(); ++i) {
+std::thread([this, pending, i, device, remaining, done, &loop, activeTheme] {
+Pending& item = (*pending)[i];
+item.image = rasterise(item.path, device, nullptr, item.plate);
+loop.post([this, pending, remaining, done, activeTheme] {
+if (--*remaining > 0)
+return;
+for (Pending& entry : *pending) {
+if (entry.image && !cached(entry.key)) {
+if (entry.tintable)
+entry.image = applyDuotoneTint(std::move(entry.image), activeTheme);
+store(entry.key, std::move(entry.image));
+}
+}
+if (*done)
+(*done)();
+});
+}).detach();
+}
+}
 sk_sp<SkImage> IconLoader::themeIcon(const std::string& name, int size, double scale)
 {
-    const int device = int(std::lround(size * scale));
-    const std::string baseKey = "theme:" + Theme::current().iconTheme + "/" + name + "@" + std::to_string(size) + "x"
-            + std::to_string(device);
-    const std::string suffix = tintCacheSuffix();
-    if (!suffix.empty()) {
-        if (sk_sp<SkImage> image = cached(baseKey + suffix))
-            return image;
-    } else if (sk_sp<SkImage> image = cached(baseKey)) {
-        return image;
-    }
-    Resolved resolved = name.starts_with('/') ? Resolved{name, {}, {}} : resolve(name, size, scale);
-    if (resolved.path.empty())
-        return nullptr;
-    const bool tintable = isTintableIconPath(resolved.path, size);
-    const std::string key = baseKey + (tintable ? suffix : std::string());
-    if (sk_sp<SkImage> dated = datedIcon(resolved, key, size, device))
-        return dated;
-    sk_sp<SkImage> raw = rasterise(resolved.path, device, nullptr, resolved.plate);
-    sk_sp<SkImage> image = tintable ? applyAccentIconTint(std::move(raw)) : std::move(raw);
-    if (image)
-        store(key, image);
-    return image;
+const int device = int(std::lround(size * scale));
+const Theme& theme = Theme::current();
+const std::string baseKey = "theme:" + theme.iconTheme + "/" + name + "@" + std::to_string(size) + "x"
++ std::to_string(device);
+const std::string tintSuffix = themeTintSuffix(theme);
+if (!tintSuffix.empty()) {
+if (sk_sp image = cached(baseKey + tintSuffix))
+return image;
+} else if (sk_sp image = cached(baseKey)) {
+return image;
 }
-
+const Resolved resolved = name.starts_with('/') ? Resolved{name, {}, {}} : resolve(name, size, scale);
+if (resolved.path.empty())
+return nullptr;
+const bool tintable = shouldTintIconPath(resolved.path);
+const std::string key = baseKey + (tintable ? tintSuffix : std::string());
+if (sk_sp dated = datedIcon(resolved, key, size, device))
+return dated;
+sk_sp image = rasterise(resolved.path, device, nullptr, resolved.plate);
+if (image) {
+if (tintable)
+image = applyDuotoneTint(std::move(image), theme);
+store(key, image);
+}
+return image;
+}
 } // namespace cutefish::ui
