@@ -499,22 +499,23 @@ static bool shouldTintIconPath(const std::string& path)
         || path.find("user-trash") != std::string::npos)
         return true;
     if (path.find("status/") != std::string::npos
+        || path.find("status@") != std::string::npos
         || path.find("panel/") != std::string::npos
+        || path.find("panel@") != std::string::npos
         || path.find("emblems/") != std::string::npos
+        || path.find("emblems@") != std::string::npos
         || path.find("actions/") != std::string::npos
+        || path.find("actions@") != std::string::npos
         || path.find("devices/") != std::string::npos
+        || path.find("devices@") != std::string::npos
         || path.find("categories/") != std::string::npos
+        || path.find("categories@") != std::string::npos
         || path.find("mimetypes/") != std::string::npos
+        || path.find("mimetypes@") != std::string::npos
         || path.find("/cutefish-settings/") != std::string::npos
         || path.find("/cutefish-compositor/") != std::string::npos)
         return false;
-    return path.find("apps/") != std::string::npos
-        || path.find("apps@") != std::string::npos
-        || path.find("places/") != std::string::npos
-        || path.find("places@") != std::string::npos
-        || path.find("pixmaps/") != std::string::npos
-        || path.find("folder") != std::string::npos
-        || path.find("inode-directory") != std::string::npos;
+    return true;
 }
 
 static std::string themeTintSuffix(const Theme& theme)
